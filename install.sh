@@ -20,9 +20,9 @@
 #
 # Env overrides:
 #   DAEMON_RELEASE_TAG  GitHub release tag to download the daemon from
-#                       (default: muse-backend-v4 on seacen/multica;
-#                       after the upstream PR merges this flips to official)
-#   DAEMON_REPO         owner/repo for the release (default: seacen/multica)
+#                       (default: v0.8.2, the first official release with
+#                       the museapp backend)
+#   DAEMON_REPO         owner/repo for the release (default: multica-ai/multica)
 set -euo pipefail
 
 RECEP_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -33,8 +33,8 @@ DAEMON_BIN="$DAEMON_DIR/multica"
 DAEMON_ENV="$CONF_DIR/daemon.env"
 PROFILE="muse"
 
-DAEMON_REPO="${DAEMON_REPO:-seacen/multica}"
-DAEMON_RELEASE_TAG="${DAEMON_RELEASE_TAG:-muse-backend-v4}"
+DAEMON_REPO="${DAEMON_REPO:-multica-ai/multica}"
+DAEMON_RELEASE_TAG="${DAEMON_RELEASE_TAG:-v0.8.2}"
 
 SERVER=""
 TOKEN="${MULTICA_TOKEN:-}"
@@ -111,7 +111,8 @@ if [ "$OS" != "linux" ]; then
   echo "ERROR: this installer targets the Muse cloud computer (linux); got $OS" >&2
   exit 1
 fi
-ASSET="multica-${OS}-${ARCH}"
+VER="${DAEMON_RELEASE_TAG#v}"
+ASSET="multica-cli-${VER}-${OS}-${ARCH}.tar.gz"
 mkdir -p "$DAEMON_DIR"
 # Install the worker state helper to a known location.
 # The worker prompt calls it; it must survive reboots (not in /tmp).
@@ -123,8 +124,8 @@ echo "    helper installed -> $HELPER_DIR/task_state.py"
 # N3: Don't trust an existing binary — verify it supports the museapp backend.
 # Download to a temp file first, verify, then replace (avoids truncating
 # a working install on failed download).
-# N3: The museapp backend is in the fork release $DAEMON_RELEASE_TAG
-# (PR #9155 not yet merged upstream; official releases do NOT include it).
+# N3: The museapp backend (PR #9155) ships in official releases from v0.8.2 on.
+# Once running an official release, the daemon updates itself when idle.
 # Check the installed marker file, not version strings.
 # Also: 'set -e' + grep no-match = early exit. Use '|| true' guard.
 # N3: Marker binds repo+tag. Changing DAEMON_REPO with same tag must re-download.
@@ -141,11 +142,19 @@ if [ -x "$DAEMON_BIN" ] && [ -f "$MARKER_FILE" ]; then
   fi
 fi
 if [ "$NEED_DOWNLOAD" = "1" ]; then
-  URL="https://github.com/${DAEMON_REPO}/releases/download/${DAEMON_RELEASE_TAG}/${ASSET}"
-  echo "    downloading $URL"
+  BASE="https://github.com/${DAEMON_REPO}/releases/download/${DAEMON_RELEASE_TAG}"
+  echo "    downloading $BASE/$ASSET"
+  DL_DIR="$(mktemp -d)"
   TMP_BIN="$DAEMON_BIN.tmp.$$"
-  curl -fsSL --max-time 120 -o "$TMP_BIN" "$URL" \
-    || { echo "ERROR: download failed" >&2; rm -f "$TMP_BIN"; exit 1; }
+  curl -fsSL --max-time 120 -o "$DL_DIR/$ASSET" "$BASE/$ASSET" \
+    && curl -fsSL --max-time 30 -o "$DL_DIR/checksums.txt" "$BASE/checksums.txt" \
+    || { echo "ERROR: download failed" >&2; rm -rf "$DL_DIR"; exit 1; }
+  (cd "$DL_DIR" && grep "  ${ASSET}\$" checksums.txt | sha256sum -c - >/dev/null) \
+    || { echo "ERROR: checksum mismatch for $ASSET" >&2; rm -rf "$DL_DIR"; exit 1; }
+  tar -xzf "$DL_DIR/$ASSET" -C "$DL_DIR" multica \
+    || { echo "ERROR: could not extract multica from $ASSET" >&2; rm -rf "$DL_DIR"; exit 1; }
+  mv "$DL_DIR/multica" "$TMP_BIN"
+  rm -rf "$DL_DIR"
   chmod +x "$TMP_BIN"
   # Verify the downloaded binary actually runs before replacing
   if ! "$TMP_BIN" version >/dev/null 2>&1; then

@@ -1,7 +1,11 @@
 # Upgrading an existing install
 
-Use this when the daemon is already installed and a newer release is out
-(`muse-backend-vN` on `seacen/multica`), or the user asks to upgrade.
+Use this when the daemon still runs a fork build (`muse-backend-vN` from
+`seacen/multica`) and has to move to an official `multica-ai/multica` release,
+or when the user asks to upgrade.
+
+Once the daemon runs an official release it updates itself when idle, so this
+manual upgrade is only needed to move off a fork build.
 
 An upgrade swaps the daemon binary and restarts it. The receptionist, the hook
 and the side chat stay as they are.
@@ -24,8 +28,9 @@ cd /tmp/multica-muse 2>/dev/null && git pull || git clone https://github.com/sea
 grep -o 'DAEMON_RELEASE_TAG:-[^}]*' /tmp/multica-muse/install.sh
 ```
 
-The tag after `:-` is the current release. Use the one the user names if they
-name one.
+The tag after `:-` is the current release on `multica-ai/multica`, for
+example `v0.8.2`. Use the one the user names if they name one. It must be
+`v0.8.2` or later: older official releases have no `museapp` backend.
 
 ### 2. Find the binary the daemon runs from
 
@@ -57,15 +62,21 @@ check again.
 ### 4. Download and test the new binary
 
 ```bash
-TAG=muse-backend-v4    # the tag from step 1
+TAG=v0.8.2    # the tag from step 1
 ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac
-curl -fsSL --max-time 120 -o "$BIN.new" \
-  "https://github.com/seacen/multica/releases/download/$TAG/multica-linux-$ARCH"
+ASSET="multica-cli-${TAG#v}-linux-$ARCH.tar.gz"
+BASE="https://github.com/multica-ai/multica/releases/download/$TAG"
+D=$(mktemp -d)
+curl -fsSL --max-time 120 -o "$D/$ASSET" "$BASE/$ASSET"
+curl -fsSL --max-time 30 -o "$D/checksums.txt" "$BASE/checksums.txt"
+(cd "$D" && grep "  $ASSET\$" checksums.txt | sha256sum -c -)
+tar -xzf "$D/$ASSET" -C "$D" multica && mv "$D/multica" "$BIN.new" && rm -rf "$D"
 chmod +x "$BIN.new"
 "$BIN.new" version
 ```
 
-Stop if `version` fails. The running daemon has not been touched yet.
+Stop if a download fails, `sha256sum` does not print `OK`, or `version` fails.
+The running daemon has not been touched yet.
 
 ### 5. Swap, rewrite the env file, restart
 
@@ -80,7 +91,7 @@ mv "$BIN.new" "$BIN"
 T=$(grep -o 'MUSE_RECEPTIONIST_TOKEN=.*' "$C/receptionist.env" | cut -d= -f2)
 printf 'MULTICA_MUSEAPP_ENDPOINT=http://127.0.0.1:8765\nMULTICA_MUSEAPP_TOKEN=%s\n' "$T" > "$C/daemon.env"
 chmod 600 "$C/daemon.env"
-echo "seacen/multica@$TAG" > "$C/installed-daemon-release"; chmod 600 "$C/installed-daemon-release"
+echo "multica-ai/multica@$TAG" > "$C/installed-daemon-release"; chmod 600 "$C/installed-daemon-release"
 
 set -a; . "$C/daemon.env"; set +a
 "$BIN" daemon start --profile muse
