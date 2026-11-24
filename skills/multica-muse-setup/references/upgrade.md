@@ -1,11 +1,14 @@
 # Upgrading an existing install
 
-Use this when the daemon still runs a fork build (`muse-backend-vN` from
-`seacen/multica`) and has to move to an official `multica-ai/multica` release,
-or when the user asks to upgrade.
+Use this when a newer official `multica-ai/multica` release is out and the
+Multica server has already been upgraded, when the daemon still runs a fork
+build (`muse-backend-vN` from `seacen/multica`), or when the user asks to
+upgrade.
 
-Once the daemon runs an official release it updates itself when idle, so this
-manual upgrade is only needed to move off a fork build.
+A daemon connected to a self-hosted server does not update itself: the
+official daemon only auto-updates against Multica Cloud, or when
+`MULTICA_DAEMON_AUTO_UPDATE=true` is set. Keep it off and upgrade with this
+guide, so the daemon never runs ahead of the server.
 
 An upgrade swaps the daemon binary and restarts it. The receptionist, the hook
 and the side chat stay as they are.
@@ -29,7 +32,7 @@ grep -o 'DAEMON_RELEASE_TAG:-[^}]*' /tmp/multica-muse/install.sh
 ```
 
 The tag after `:-` is the current release on `multica-ai/multica`, for
-example `v0.8.2`. Use the one the user names if they name one. It must be
+example `v0.12.1`. Use the one the user names if they name one. It must be
 `v0.8.2` or later: older official releases have no `museapp` backend.
 
 ### 2. Find the binary the daemon runs from
@@ -62,7 +65,7 @@ check again.
 ### 4. Download and test the new binary
 
 ```bash
-TAG=v0.8.2    # the tag from step 1
+TAG=v0.12.1    # the tag from step 1
 ARCH=$(uname -m); case "$ARCH" in x86_64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; esac
 ASSET="multica-cli-${TAG#v}-linux-$ARCH.tar.gz"
 BASE="https://github.com/multica-ai/multica/releases/download/$TAG"

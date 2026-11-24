@@ -20,8 +20,8 @@
 #
 # Env overrides:
 #   DAEMON_RELEASE_TAG  GitHub release tag to download the daemon from
-#                       (default: v0.8.2, the first official release with
-#                       the museapp backend)
+#                       (default: v0.12.1; any official release from
+#                       v0.8.2 on has the museapp backend)
 #   DAEMON_REPO         owner/repo for the release (default: multica-ai/multica)
 set -euo pipefail
 
@@ -34,7 +34,7 @@ DAEMON_ENV="$CONF_DIR/daemon.env"
 PROFILE="muse"
 
 DAEMON_REPO="${DAEMON_REPO:-multica-ai/multica}"
-DAEMON_RELEASE_TAG="${DAEMON_RELEASE_TAG:-v0.8.2}"
+DAEMON_RELEASE_TAG="${DAEMON_RELEASE_TAG:-v0.12.1}"
 
 SERVER=""
 TOKEN="${MULTICA_TOKEN:-}"
@@ -125,7 +125,8 @@ echo "    helper installed -> $HELPER_DIR/task_state.py"
 # Download to a temp file first, verify, then replace (avoids truncating
 # a working install on failed download).
 # N3: The museapp backend (PR #9155) ships in official releases from v0.8.2 on.
-# Once running an official release, the daemon updates itself when idle.
+# Against a self-hosted server the daemon does not update itself; upgrade it
+# with skills/multica-muse-setup/references/upgrade.md after the server.
 # Check the installed marker file, not version strings.
 # Also: 'set -e' + grep no-match = early exit. Use '|| true' guard.
 # N3: Marker binds repo+tag. Changing DAEMON_REPO with same tag must re-download.
