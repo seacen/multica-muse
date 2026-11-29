@@ -20,7 +20,7 @@
 #
 # Env overrides:
 #   DAEMON_RELEASE_TAG  GitHub release tag to download the daemon from
-#                       (default: v0.12.1; any official release from
+#                       (default: v0.13.0; any official release from
 #                       v0.8.2 on has the museapp backend)
 #   DAEMON_REPO         owner/repo for the release (default: multica-ai/multica)
 set -euo pipefail
@@ -34,7 +34,7 @@ DAEMON_ENV="$CONF_DIR/daemon.env"
 PROFILE="muse"
 
 DAEMON_REPO="${DAEMON_REPO:-multica-ai/multica}"
-DAEMON_RELEASE_TAG="${DAEMON_RELEASE_TAG:-v0.12.1}"
+DAEMON_RELEASE_TAG="${DAEMON_RELEASE_TAG:-v0.13.0}"
 
 SERVER=""
 TOKEN="${MULTICA_TOKEN:-}"
