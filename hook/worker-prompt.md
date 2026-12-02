@@ -45,6 +45,31 @@ Worker 在此步只做一件事：把 `started_at`（UTC ISO8601）写入
 Run the prompt with your full capabilities (shell, browser, files, tools),
 using the `workdir` from `request.json` as your working directory.
 
+### Hard limit: the 600-second execution wall clock
+
+Your whole execution — this agent run, from wake to finish — has a
+runtime wall-clock limit of **600 seconds (10 minutes)**. When it
+elapses, the runtime aborts the tool call in flight and ends the
+execution outright; there is no warning and no chance to wrap up.
+This limit is independent of the task's `timeout_s`: `timeout_s` may
+say 86400, but the binding budget is still 600 seconds. Plan every
+task against the 10-minute budget, never against `timeout_s`.
+
+Work that may take more than a few minutes must therefore run
+detached from this session:
+
+- Launch it with `setsid`/`nohup` in its own process group, with
+  output redirected to a log file, and its completion state and
+  results written to disk.
+- Within this execution, only start it and confirm it started
+  (process alive, log file created). Record where its log and
+  results will land in `events.jsonl` / `result.md`, then finish
+  this execution. A later task (or a resume of this session) reads
+  the outcome from disk.
+- Never run a long job as one long foreground exec. That is exactly
+  how SEA-89 died: its fetch hit the 600-second abort mid-run, the
+  process was killed with it, and all output was lost.
+
 ### Writing back to Multica (comments, issue reads)
 
 You receive a task-scoped API credential for this: `request.json` contains

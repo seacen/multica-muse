@@ -26,6 +26,7 @@ import hmac
 import fcntl
 import json
 import threading
+import time
 import os
 import re
 import sys
@@ -35,7 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 # For isolated E2E testing, override with MUSE_QUEUE_DIR / MUSE_TASKS_DIR.
 # Production uses ~/workspace/multica-muse/{queue,tasks}.
 ROOT = Path.home() / "workspace" / "multica-muse"
@@ -373,6 +374,14 @@ class Receptionist(BaseHTTPRequestHandler):
         for key in ("session_id", "finished_at", "error", "result_preview"):
             if status.get(key) is not None:
                 out[key] = status[key]
+        if status.get("status") in ("failed", "cancelled"):
+            # museapp cleanup protocol: a terminal failed/cancelled task
+            # may report execution_stopped=true when we can verify no
+            # worker is still executing it (see execution_stopped()).
+            # Without it the daemon treats the stop as unconfirmed and
+            # the server blocks the agent until a manual rerun.
+            if execution_stopped(self._task_dir(task_id), status):
+                out["execution_stopped"] = True
         if status.get("status") in ("completed", "failed"):
             rp = self._task_dir(task_id) / "result.md"
             if rp.exists():
@@ -439,6 +448,7 @@ class Receptionist(BaseHTTPRequestHandler):
         # B4: Use the task lock so cancel can't race with worker's
         # mark-running or finish. Terminal states are protected.
         # Re-check inside lock for TOCTOU.
+        stopped = False
         try:
             with task_lock(task_id):
                 status = self._load_status(task_id)
@@ -466,10 +476,84 @@ class Receptionist(BaseHTTPRequestHandler):
                     scrub_task_token(self._task_dir(task_id))
                     self.log_message("cancelled task %s", task_id)
                 # else: already terminal, no-op (don't overwrite)
+                # museapp cleanup protocol: the cancel response must say
+                # whether the worker and its tools have actually stopped
+                # (execution_stopped). Compute it from the post-cancel
+                # state while still holding the lock, so the answer can't
+                # race a worker finish. Unverifiable stays false — the
+                # daemon then reports cleanup_unconfirmed, as designed.
+                final_status = self._load_status(task_id)
+                if final_status is not None:
+                    stopped = execution_stopped(self._task_dir(task_id),
+                                                final_status)
         except ValueError as e:
             return json_response(self, 400, {"error": str(e)})
-        return json_response(self, 200, {"ok": True})
+        return json_response(self, 200, {"ok": True,
+                                         "execution_stopped": stopped})
 
+
+
+# ---------------------------------------------------------------------------
+# execution_stopped verification (museapp process-cleanup protocol)
+#
+# The Go museapp backend (upstream museapp_protocol.md) only treats a
+# failed/cancelled task as cleanly stopped when the receptionist reports
+# execution_stopped=true — in the POST /v1/tasks/<id>/cancel response, or
+# in the GET /v1/tasks/<id> status response for a terminal task. Without
+# it the daemon reports cleanup_unconfirmed and the server blocks the
+# agent until a human reruns (SEA-89 cancel, 2026-12-02). The protocol is
+# explicit that bookkeeping alone must NOT claim it: "Do not add
+# execution_stopped: true to a receptionist until it can verify that
+# guarantee."
+#
+# What this receptionist can truthfully verify, from the task directory:
+# - The task never started (no started_at): no worker ever ran.
+# - The worker reached its own finish step: it writes result.md before
+#   flipping status to a terminal state (cancel/reclaim never write
+#   result.md), so its task work is done and its tools have stopped.
+# - The task directory has been quiet for EXECUTION_QUIET_S: a single
+#   worker execution is hard-capped at WORKER_EXECUTION_LIMIT_S by the
+#   Muse runtime (SEA-89 postmortem: aborted at exactly +600.04s), so
+#   any execution that could still write here would have touched
+#   events.jsonl / notify.json within that window. Quiet longer than
+#   the cap + margin means no live worker exists.
+# Anything else (a recently active task) stays unconfirmed.
+WORKER_EXECUTION_LIMIT_S = 600
+EXECUTION_QUIET_S = int(os.environ.get("MUSE_EXECUTION_QUIET_S", "900"))
+# Stall detection uses the same threshold: running longer than this with
+# no worker activity for the whole span cannot be a live execution.
+STALL_THRESHOLD_S = EXECUTION_QUIET_S
+
+
+def _last_worker_activity(task_dir: Path) -> float:
+    """Newest mtime among worker-written files (epoch seconds, 0 if none).
+
+    Only files the worker itself writes count: events.jsonl (progress
+    appends) and notify.json (started/finished markers). status.json is
+    excluded — cancel and reclaim rewrite it, which would fake activity.
+    result.md is excluded — it is a finish marker, checked separately.
+    """
+    latest = 0.0
+    for name in ("events.jsonl", "notify.json"):
+        try:
+            latest = max(latest, (task_dir / name).stat().st_mtime)
+        except OSError:
+            pass
+    return latest
+
+
+def execution_stopped(task_dir: Path, status: dict) -> bool:
+    """Whether we can truthfully confirm no worker is executing this task."""
+    if status.get("status") not in ("completed", "failed", "cancelled"):
+        return False
+    if not status.get("started_at"):
+        return True  # never claimed/started: no worker ever ran
+    if (task_dir / "result.md").exists():
+        return True  # worker reached its own finish step
+    latest = _last_worker_activity(task_dir)
+    if latest and (time.time() - latest) > EXECUTION_QUIET_S:
+        return True  # no live execution can be this old (600s cap)
+    return False
 
 
 # B5: Timeout semantics (explicit contract):
@@ -483,6 +567,11 @@ class Receptionist(BaseHTTPRequestHandler):
 #   lost. Marked failed. This does NOT mean the worker's side effects
 #   stopped — only that we no longer expect a result.
 # - timeout_s = 0 or unset means 1 hour (the default). There is no "no deadline" mode.
+# - Stall detection: a running task older than STALL_THRESHOLD_S whose
+#   worker-written files have ALL been quiet for STALL_THRESHOLD_S is a
+#   zombie (the execution died without flipping status — SEA-89). It is
+#   marked failed well before timeout_s, because one worker execution
+#   cannot outlive the 600s runtime cap, let alone stay silent 15 min.
 #
 # Reclaim runs in a background thread every 30s, not just on status read,
 # so orphaned tasks are cleaned up even if nobody polls.
@@ -594,6 +683,32 @@ def reclaim_orphaned_tasks():
                                     atomic_write(status_path,
                                                json.dumps(status, ensure_ascii=False, indent=2))
                                     scrub_task_token(task_dir)
+                                elif age_s > STALL_THRESHOLD_S:
+                                    # Stall detection (SEA-89 zombie): the
+                                    # worker's execution died without
+                                    # flipping status. A live worker keeps
+                                    # touching events.jsonl / notify.json,
+                                    # and one execution cannot outlive the
+                                    # 600s runtime cap — running past the
+                                    # threshold with total silence for the
+                                    # whole threshold means it is gone.
+                                    # Tasks younger than the threshold are
+                                    # never judged (just claimed/started).
+                                    quiet_s = now.timestamp() - _last_worker_activity(task_dir)
+                                    if quiet_s > STALL_THRESHOLD_S:
+                                        status["status"] = "failed"
+                                        status["error"] = (
+                                            f"worker 执行静止超过 15 分钟，判定僵死 "
+                                            f"(no worker activity for {int(quiet_s)}s; "
+                                            f"one execution is capped at "
+                                            f"{WORKER_EXECUTION_LIMIT_S}s, so no live "
+                                            f"worker can be this quiet)"
+                                        )
+                                        status["finished_at"] = utcnow()
+                                        status["updated_at"] = status["finished_at"]
+                                        atomic_write(status_path,
+                                                   json.dumps(status, ensure_ascii=False, indent=2))
+                                        scrub_task_token(task_dir)
                             except (ValueError, TypeError):
                                 pass
                     except (OSError, ValueError):
